@@ -121,7 +121,3 @@ you're explaining a call to someone who isn't going to trust a black box.
 
 Python · Streamlit · Plotly · pandas · NumPy
 
-## Background
-
-Built while preparing for the McLaren Racing NEXT programme, alongside
-strategy/data work with Spartan Racing SJSU's Formula SAE Electric team.
