@@ -1,9 +1,14 @@
 """
 Race Strategy & Telemetry Dashboard
 ------------------------------------
-Interactive analysis of historical telemetry + lap data (lap times, tire
-degradation, pit stop windows), with a pit-strategy simulator that turns
-degradation curves into a recommended stop plan.
+Two things live here:
+  1. A pit-strategy model (tabs 1-3) built on a synthetic multi-lap,
+     multi-compound dataset -- a stand-in for a full race session, since
+     compound-degradation strategy needs many laps to fit a curve.
+  2. A real single-lap analysis (tab 4) built directly on an actual
+     Spartan Racing SR16 MoTeC i2 Pro export -- tire IR arrays, GG diagram,
+     suspension travel, GPS trace -- including a real sensor-health finding
+     (the front tire temp arrays are dead in this session).
 
 Run:
     streamlit run app.py
@@ -19,11 +24,13 @@ import streamlit as st
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "src"))
 
-from i2pro_loader import load_i2pro_csv, load_laps_summary  # noqa: E402
+from i2pro_loader import load_i2pro_lap, load_laps_summary  # noqa: E402
 from tire_model import fit_compound_degradation, degradation_curve_points  # noqa: E402
 from strategy_sim import search_best_strategies  # noqa: E402
+import real_lap_analysis as rla  # noqa: E402
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+REAL_LAP_PATH = os.path.join(DATA_DIR, "real_lap_sample.csv")
 
 COMPOUND_COLORS = {"Soft": "#e63946", "Medium": "#f4a300", "Hard": "#457b9d"}
 
@@ -49,25 +56,25 @@ st.markdown("""
 
 
 @st.cache_data
-def load_data():
-    laps = load_laps_summary(os.path.join(DATA_DIR, "laps_summary.csv"))
-    session = load_i2pro_csv(os.path.join(DATA_DIR, "telemetry_raw.csv"))
-    return laps, session
+def load_strategy_data():
+    return load_laps_summary(os.path.join(DATA_DIR, "laps_summary.csv"))
 
 
-laps, session = load_data()
+@st.cache_data
+def load_real_lap():
+    return load_i2pro_lap(REAL_LAP_PATH)
+
+
+laps = load_strategy_data()
+real_session = load_real_lap()
 
 # --- header ------------------------------------------------------------------
 st.title("🏁 Race Strategy & Telemetry Dashboard")
-st.caption(
-    f"{session.metadata.get('Venue', 'Unknown Venue')} · "
-    f"{session.metadata.get('Vehicle', '')} · "
-    f"{session.metadata.get('Session', '')} · "
-    f"Sample rate: {session.metadata.get('Sample Rate', 'n/a')}"
-)
+st.caption("Spartan Racing SJSU · pit-strategy modeling + real MoTeC i2 Pro telemetry analysis")
 
-tab_overview, tab_deg, tab_strategy, tab_telemetry = st.tabs(
-    ["📊 Session Overview", "🛞 Tire Degradation", "⛽ Pit Strategy Simulator", "📈 Telemetry Explorer"]
+tab_overview, tab_deg, tab_strategy, tab_real = st.tabs(
+    ["📊 Season Overview (demo)", "🛞 Tire Degradation (demo)",
+     "⛽ Pit Strategy Simulator (demo)", "🏎️ Real Lap Analysis (SR16)"]
 )
 
 # =============================================================================
@@ -187,38 +194,141 @@ with tab_strategy:
     )
 
 # =============================================================================
-# TAB 4: Telemetry Explorer
+# TAB 4: Real Lap Analysis -- built on an actual SR16 MoTeC i2 Pro export
 # =============================================================================
-with tab_telemetry:
-    st.subheader("Lap-by-lap channel traces")
-    lap_choice = st.selectbox("Select a lap", sorted(session.data["Lap"].dropna().unique().astype(int)))
-    lap_df = session.data[session.data["Lap"] == lap_choice]
+with tab_real:
+    df = real_session.data
+    channels = real_session.channels
+    meta = real_session.metadata
 
-    channel_options = ["GPS_Speed", "Throttle_Pos", "Brake_Pos", "RPM", "Lat_Acc", "Lon_Acc"]
-    chosen = st.multiselect("Channels", channel_options, default=["GPS_Speed", "Throttle_Pos", "Brake_Pos"])
-
-    fig4 = go.Figure()
-    for ch in chosen:
-        fig4.add_trace(go.Scatter(x=lap_df["Distance"], y=lap_df[ch], mode="lines", name=ch))
-    fig4.update_layout(
-        title=f"Lap {lap_choice} — channel traces vs. distance",
-        xaxis_title="Distance (m)", template="plotly_dark", height=450,
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Venue", meta.get("Venue", "n/a"))
+    m2.metric("Vehicle", meta.get("Vehicle", "n/a"))
+    m3.metric("Driver", meta.get("Driver", "n/a"))
+    m4.metric("Range", meta.get("Range", "n/a"))
+    m5.metric("Lap Time", meta.get("Duration", "n/a"))
+    st.caption(
+        f"Original sample rate: {meta.get('Sample Rate', 'n/a')} · "
+        "parsed directly from the raw MoTeC CSV shape produced by Spartan Racing's "
+        "C185 logger. A full lap at 1000Hz across 500+ channels runs ~200MB — this "
+        "repo ships a decimated, curated-channel sample so it's demo-sized; point "
+        "`REAL_LAP_PATH` at a full export for full fidelity."
     )
-    st.plotly_chart(fig4, use_container_width=True)
 
-    tire_cols = ["Tire_Temp_FL", "Tire_Temp_FR", "Tire_Temp_RL", "Tire_Temp_RR"]
-    fig5 = go.Figure()
-    for tc in tire_cols:
-        fig5.add_trace(go.Scatter(x=lap_df["Distance"], y=lap_df[tc], mode="lines", name=tc))
-    fig5.update_layout(
-        title=f"Lap {lap_choice} — tire temperatures", xaxis_title="Distance (m)",
-        yaxis_title="°C", template="plotly_dark", height=350,
-    )
-    st.plotly_chart(fig5, use_container_width=True)
+    # --- sensor health check --------------------------------------------
+    health = rla.check_tire_sensor_health(df, channels)
+    dead = [c for c, h in health.items() if not h.is_live]
+    if dead:
+        st.warning(
+            f"**Sensor health flag:** the IR tire temp array for **{', '.join(dead)}** "
+            f"reads flat zero across the whole lap — that's a dead/disconnected "
+            f"sensor, not a cold tire. Flagging this instead of silently plotting "
+            f"zeros is exactly the kind of check a data system should do before "
+            f"anyone makes a setup call off of it."
+        )
+
+    st.divider()
+    col_left, col_right = st.columns([3, 2])
+
+    with col_left:
+        st.subheader("GG diagram")
+        if "G Force Lat DAQ" in df.columns and "G Force Long DAQ" in df.columns:
+            fig_gg = px.scatter(
+                df, x="G Force Lat DAQ", y="G Force Long DAQ",
+                color="GPS Speed" if "GPS Speed" in df.columns else None,
+                color_continuous_scale="Turbo",
+                labels={"G Force Lat DAQ": "Lateral G", "G Force Long DAQ": "Longitudinal G"},
+            )
+            fig_gg.update_traces(marker=dict(size=4))
+            fig_gg.update_layout(template="plotly_dark", height=420, yaxis=dict(scaleanchor="x"))
+            st.plotly_chart(fig_gg, use_container_width=True)
+        else:
+            st.info("G force channels not found in this export.")
+
+    with col_right:
+        st.subheader("GPS track")
+        if rla.has_gps_trace(df):
+            fig_map = px.scatter(
+                df, x="GPS Longitude", y="GPS Latitude", color="GPS Speed",
+                color_continuous_scale="Turbo", labels={"GPS Speed": "mph"},
+            )
+            fig_map.update_traces(marker=dict(size=4))
+            fig_map.update_layout(template="plotly_dark", height=420, yaxis=dict(scaleanchor="x"))
+            st.plotly_chart(fig_map, use_container_width=True)
+        else:
+            st.info("No usable GPS trace in this export (channel missing or constant).")
+
+    st.divider()
+    st.subheader("Tire thermal — 16-point IR array per corner")
+    live_corners = [c for c, h in health.items() if h.is_live]
+    if live_corners:
+        picked_corner = st.selectbox("Corner", live_corners)
+        c1, c2 = st.columns(2)
+        with c1:
+            series = rla.corner_avg_temp_series(df, channels, picked_corner)
+            fig_t1 = go.Figure()
+            fig_t1.add_trace(go.Scatter(x=df["Distance"], y=series, mode="lines"))
+            fig_t1.update_layout(
+                title=f"{picked_corner} — average tread temp over the lap",
+                xaxis_title="Distance (m)", yaxis_title="°C",
+                template="plotly_dark", height=360,
+            )
+            st.plotly_chart(fig_t1, use_container_width=True)
+        with c2:
+            max_d = float(df["Distance"].max())
+            snap_distance = st.slider("Snapshot distance (m)", 0.0, max_d, max_d / 2)
+            profile = rla.tire_profile_at_distance(df, channels, picked_corner, snap_distance)
+            fig_t2 = px.bar(profile, x="Point", y="Temp_C",
+                              labels={"Point": "Inner (1) → Outer (16)", "Temp_C": "°C"})
+            fig_t2.update_layout(
+                title=f"{picked_corner} — cross-tire profile @ {snap_distance:.0f} m",
+                template="plotly_dark", height=360,
+            )
+            st.plotly_chart(fig_t2, use_container_width=True)
+        st.caption(
+            "A tread hotter at one edge than the other is the classic camber/pressure "
+            "diagnostic — this is the same kind of read F1 tire engineers take off "
+            "thermal camera arrays trackside."
+        )
+    else:
+        st.info("No live tire temp sensors found in this export.")
+
+    st.divider()
+    col_susp, col_load = st.columns(2)
+    with col_susp:
+        st.subheader("Suspension travel")
+        susp = rla.suspension_summary(df)
+        if not susp.empty:
+            st.dataframe(susp.round(1), use_container_width=True, hide_index=True)
+            fig_susp = go.Figure()
+            for corner, col in [("FL", "Shock Position FL"), ("FR", "Shock Position FR"),
+                                  ("RL", "Shock Position RL"), ("RR", "Shock Position RR")]:
+                if col in df.columns:
+                    fig_susp.add_trace(go.Scatter(x=df["Distance"], y=df[col], mode="lines", name=corner))
+            fig_susp.update_layout(xaxis_title="Distance (m)", yaxis_title="mm",
+                                     template="plotly_dark", height=320)
+            st.plotly_chart(fig_susp, use_container_width=True)
+        else:
+            st.info("No shock position channels found.")
+
+    with col_load:
+        st.subheader("Powertrain")
+        pt_channels = [c for c in ["MCM Motor Temperature", "MCM Torque Feedback", "MCM Motor Speed"]
+                        if c in df.columns]
+        if pt_channels:
+            fig_pt = go.Figure()
+            for ch in pt_channels:
+                fig_pt.add_trace(go.Scatter(x=df["Distance"], y=df[ch], mode="lines", name=ch))
+            fig_pt.update_layout(xaxis_title="Distance (m)", template="plotly_dark", height=320,
+                                   legend=dict(orientation="h", y=-0.2))
+            st.plotly_chart(fig_pt, use_container_width=True)
+        else:
+            st.info("No powertrain channels found.")
 
 st.divider()
 st.caption(
-    "Built to parse AiM i2 Pro telemetry exports (metadata header + units row + "
-    "high-frequency channel data). Sample data included is synthetic; see README "
-    "for how to point this at real session CSVs."
+    "Strategy tabs run on a synthetic multi-lap/multi-compound dataset — building "
+    "that from many real lap exports (via `summarize_lap()` in `i2pro_loader.py`) "
+    "is the natural next step once multiple laps' worth of real data are on hand. "
+    "The Real Lap Analysis tab runs on an actual Spartan Racing SR16 export."
 )

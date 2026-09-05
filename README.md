@@ -2,46 +2,56 @@
 
 An interactive dashboard for analyzing historical telemetry and race data —
 lap times, tire degradation, and pit stop windows — built to parse raw
-**AiM Race Studio / i2 Pro** CSV exports and turn them into strategy
-decisions a non-technical viewer (driver, team principal, sponsor) can read
-at a glance.
+**MoTeC i2 Pro** CSV exports and turn them into strategy decisions a
+non-technical viewer (driver, team principal, sponsor) can read at a glance.
 
-Built against real Formula SAE session data from **Spartan Racing SJSU**.
+Built against real telemetry from **Spartan Racing SJSU**'s SR16, an
+electric Formula SAE car — the real-lap tab runs on an actual export from
+the car's C185 logger, not a mockup.
 
 ## What it does
 
-- **Parses raw i2 Pro telemetry exports** — the metadata-header + units-row
-  + high-frequency channel data format AiM's software produces (not a plain
-  tabular CSV), including a chunked-reading path for full ~20Hz+ session
-  files that run 100–200MB+.
-- **Models tire degradation** per compound from fuel-corrected lap times, so
-  the "tires falling off" signal isn't confounded with the car just getting
-  lighter as fuel burns.
-- **Simulates pit stop strategies** — grid-searches 1-stop and 2-stop
-  compound/timing combinations against the fitted degradation curves and
-  ranks them by total race time, the same undercut-vs-track-position
-  trade-off that drives real strategy calls.
-- **Visualizes it for a non-technical audience** — lap time trends, a
-  degradation curve overlay, a ranked strategy comparison, and a per-lap
-  telemetry trace explorer (speed / throttle / brake / tire temps).
+- **Parses raw MoTeC i2 Pro exports** — these are not plain tabular CSVs:
+  a multi-pair metadata header block, blank-line-delimited channel-name and
+  units rows, then distance-indexed high-frequency data across 500+
+  channels. `i2pro_loader.py` was built and verified directly against a
+  real ~200MB single-lap export (1000Hz, 521 channels), including a chunked
+  path so a full export doesn't need to fit in memory at once.
+- **Flags dead sensors instead of silently plotting them** — the real
+  session used to build this had a disconnected front-axle tire-temp IR
+  array (reads flat 0°C all lap). The dashboard detects and calls this out
+  rather than reporting a fake "ice-cold tire."
+- **Reads the 16-point IR tire temp array per corner** — cross-tire thermal
+  profile (inner→outer) at any point in the lap, the same read F1 tire
+  engineers take off trackside thermal cameras.
+- **GG diagram, GPS trace, suspension travel, and powertrain channels**
+  straight from the real export.
+- **Models tire degradation and simulates pit strategy** on a synthetic
+  multi-lap/multi-compound dataset — real single-lap exports don't carry
+  compound or multi-stint info on their own, so this half of the dashboard
+  is a strategy-modeling demo, clearly labeled as such, ready to run on
+  real multi-lap summaries the moment they exist (see below).
 
 ## Screenshots
 
-*(add screenshots here after your first `streamlit run` — Session Overview,
-Tire Degradation, and Pit Strategy tabs are the three worth capturing)*
+*(add screenshots here after your first `streamlit run` — the Real Lap
+Analysis tab and the Pit Strategy Simulator are the two worth capturing)*
 
 ## Project structure
 
 ```
-├── app.py                     # Streamlit dashboard (4 tabs)
+├── app.py                       # Streamlit dashboard (4 tabs)
 ├── src/
-│   ├── i2pro_loader.py        # Parses i2 Pro's header+units+data CSV shape
-│   ├── tire_model.py          # Fuel-corrected degradation curve fitting
-│   ├── strategy_sim.py        # Pit strategy grid search / simulation
-│   └── generate_sample_data.py# Builds the synthetic sample data (below)
+│   ├── i2pro_loader.py          # Real MoTeC i2 Pro CSV parser (+ chunked reads)
+│   ├── real_lap_analysis.py     # Tire IR arrays, sensor health, GG diagram, suspension
+│   ├── tire_model.py            # Fuel-corrected degradation curve fitting (demo dataset)
+│   ├── strategy_sim.py          # Pit strategy grid search / simulation (demo dataset)
+│   ├── generate_sample_data.py  # Builds the synthetic multi-lap demo dataset
+│   └── make_real_lap_sample.py  # Shrinks a real export to a repo-sized authentic sample
 ├── data/
-│   ├── telemetry_raw.csv      # Synthetic i2-Pro-shaped sample telemetry
-│   └── laps_summary.csv       # Synthetic per-lap summary
+│   ├── real_lap_sample.csv      # Real SR16 data: curated channels, decimated to 100Hz
+│   ├── telemetry_raw.csv        # Synthetic multi-lap demo telemetry
+│   └── laps_summary.csv         # Synthetic per-lap demo summary
 ├── requirements.txt
 └── README.md
 ```
@@ -58,24 +68,35 @@ streamlit run app.py
 
 Opens at `http://localhost:8501`.
 
-## Using real i2 Pro data instead of the sample set
+## Using your own real i2 Pro exports
 
-The included `data/*.csv` files are synthetic — generated by
-`src/generate_sample_data.py` — so the dashboard runs out of the box without
-needing to commit a real ~200MB session file to the repo (see `.gitignore`).
+`data/real_lap_sample.csv` is a real SR16 lap — curated to ~80 channels and
+decimated to 100Hz so it's repo-sized, but its header is byte-for-byte the
+same MoTeC shape as the original ~200MB, 521-channel, 1000Hz export.
+`REAL_LAP_PATH` at the top of `app.py` points at it.
 
-To point it at a real export from AiM Race Studio / i2 Pro:
+To point the Real Lap Analysis tab at a full-resolution export instead:
 
-1. Export your session as CSV from i2 Pro (metadata header + channel data).
-2. Drop it in `data/real_sessions/` (already gitignored).
-3. Update the two paths in `load_data()` at the top of `app.py`.
-4. If your channel names differ from the ones listed in `i2pro_loader.py` /
-   `app.py` (e.g. your logger calls it `Speed` instead of `GPS_Speed`),
-   update the channel list — `i2pro_loader.load_i2pro_csv` itself doesn't
-   assume fixed channel names, only the header/units/data *shape*.
-5. For a full ~200MB session, use `iter_i2pro_chunks()` in
-   `i2pro_loader.py` instead of `load_i2pro_csv()` to stream and aggregate
-   rather than loading the whole file into memory.
+1. Export a lap (or session) as CSV from i2 Pro.
+2. Drop it in `data/real_sessions/` (gitignored — full exports are too big
+   to commit).
+3. Update `REAL_LAP_PATH` in `app.py` to point at it.
+4. `load_i2pro_lap()` accepts a `usecols` list if you want to skip loading
+   all 500+ channels — pass only what a given view needs (see how
+   `make_real_lap_sample.py` uses `CURATED_CHANNELS` for an example).
+5. For files too large to load at once, use `iter_i2pro_chunks()` or
+   `summarize_lap()` in `i2pro_loader.py` to stream and aggregate instead.
+
+### Turning multiple real laps into a real strategy model
+
+`summarize_lap()` computes lap time (from the header `Duration` field), top
+speed, peak lateral G, and average tire temps per corner from one lap file
+via chunked reading — no need to load the whole file. Once you have
+several real lap exports (one CSV per lap, as i2 Pro produces them), run
+`summarize_lap()` across all of them and assemble the results into a table
+shaped like `data/laps_summary.csv`. Feed that into `tire_model.py` and
+`strategy_sim.py` in place of the synthetic demo data, and the "demo"
+labels on tabs 1–3 come off — same code, real degradation curves.
 
 ## Why fuel-corrected degradation
 
@@ -103,4 +124,4 @@ Python · Streamlit · Plotly · pandas · NumPy
 ## Background
 
 Built while preparing for the McLaren Racing NEXT programme, alongside
-Formula SAE strategy/data work with Spartan Racing SJSU.
+strategy/data work with Spartan Racing SJSU's Formula SAE Electric team.
