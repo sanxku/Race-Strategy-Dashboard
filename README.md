@@ -1,7 +1,7 @@
 # 🏁 Race Strategy & Telemetry Dashboard
 
-An interactive dashboard for analyzing historical telemetry and race data —
-lap times, tire degradation, and pit stop windows — built to parse raw
+An interactive dashboard for analyzing historical telemetry and race data such as
+lap times, tire degradation, and pit stop windows. Built to parse raw
 **MoTeC i2 Pro** CSV exports and turn them into strategy decisions a
 non-technical viewer (driver, team principal, sponsor) can read at a glance.
 
