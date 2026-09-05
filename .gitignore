@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# OS
+.DS_Store
+
+# Large real telemetry exports (i2 Pro sessions can be 100-200MB+) --
+# keep these local, not in the repo. Sample data in data/ is small and
+# tracked so the dashboard runs out of the box.
+data/real_sessions/
+*.mat
