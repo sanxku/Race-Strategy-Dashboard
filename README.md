@@ -32,10 +32,6 @@ the car's C185 logger, not a mockup.
   is a strategy-modeling demo, clearly labeled as such, ready to run on
   real multi-lap summaries the moment they exist (see below).
 
-## Screenshots
-
-*(add screenshots here after your first `streamlit run` — the Real Lap
-Analysis tab and the Pit Strategy Simulator are the two worth capturing)*
 
 ## Project structure
 
